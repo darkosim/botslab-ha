@@ -16,11 +16,20 @@
         "data": {
           "password": "Password"
         }
+      },
+      "captcha": {
+        "title": "Verification code",
+        "description": "Botslab asks for a verification code. Type the characters in the image.\n\n![Captcha]({captcha_image})",
+        "data": {
+          "captcha": "Code"
+        }
       }
     },
     "error": {
       "invalid_auth": "Invalid email or password.",
-      "cannot_connect": "Failed to connect to the Botslab cloud."
+      "cannot_connect": "Botslab refused the login: {error_detail}",
+      "invalid_captcha": "The code was not accepted. Try the new image.",
+      "account_not_found": "No Botslab account with this email was found in any region."
     },
     "abort": {
       "already_configured": "This account is already configured.",

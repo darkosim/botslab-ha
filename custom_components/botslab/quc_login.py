@@ -6,12 +6,19 @@ from collections.abc import Awaitable, Callable
 import json
 import logging
 import time
+from typing import Any
+from urllib.parse import unquote
 
 from aiohttp import ClientError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import BotslabApiError, BotslabAuthError
+from .api import (
+    BotslabAccountNotFound,
+    BotslabApiError,
+    BotslabAuthError,
+    BotslabCaptchaRequired,
+)
 from .const import (
     CONF_EMAIL,
     CONF_M2,
@@ -40,9 +47,21 @@ _LOGGER = logging.getLogger(__name__)
 
 # QUC error numbers worth distinguishing.
 _ERR_BAD_PASSWORD = {220, 222, 5000}  # wrong password / account issues
+_ERR_ACCOUNT_NOT_FOUND = 1036  # the account does not exist on this regional server
+_ERR_CAPTCHA_REQUIRED = 5010
+_ERR_CAPTCHA_WRONG = 5011
+
+_QUC_CAPTCHA_METHOD = "UserIntf.getCaptcha"
+# Login-only fields that do not belong in a getCaptcha request.
+_LOGIN_ONLY = {
+    "loginType", "is_keep_alive", "needDeviceCheck", "head_type",
+    "sec_type", "fields", "username", "password", "sig",
+}
 
 
-def build_login_params(email: str, password: str, m2: str) -> dict[str, str]:
+def build_login_params(
+    email: str, password: str, m2: str, captcha: tuple[str, str] | None = None
+) -> dict[str, str]:
     """Assemble the QUC login param map (device fields + credentials + sig).
 
     The device identifiers are derived deterministically from ``m2`` (the install's persisted
@@ -92,18 +111,25 @@ def build_login_params(email: str, password: str, m2: str) -> dict[str, str]:
         "username": email,
         "sdpi": "1.5",
     }
+    if captcha is not None:
+        token, code = captcha
+        params.update({"sc": token, "uc": code, "captchaType": "graph"})
     params["sig"] = compute_sig(params, QUC_MSIGKEY)
     return params
 
 
-async def async_login(
-    hass: HomeAssistant, region: str, email: str, password: str, m2: str
-) -> dict[str, str]:
-    """Perform the full login and return {'qid','q','t'}. Raises on failure."""
-    params = build_login_params(email, password, m2)
-    a117 = gen_key_material()
-    body = {
-        "method": QUC_METHOD,
+def build_captcha_params(m2: str) -> dict[str, str]:
+    """Assemble the getCaptcha param map for the same device identity as the login."""
+    params = {k: v for k, v in build_login_params("", "", m2).items() if k not in _LOGIN_ONLY}
+    params["method"] = _QUC_CAPTCHA_METHOD
+    params["sig"] = compute_sig(params, QUC_MSIGKEY)
+    return params
+
+
+def _envelope(params: dict[str, str], a117: str) -> dict[str, str]:
+    """Wrap encrypted params in the outer request form."""
+    return {
+        "method": params["method"],
         "from": QUC_FROM,
         "device_lang": params["device_lang"],
         "quc_lang": params["quc_lang"],
@@ -111,6 +137,52 @@ async def async_login(
         "parad": encrypt_params(params, a117),
         "key": encrypt_key_material(a117, QUC_RSA_PUBKEY_B64),
     }
+
+
+async def _async_get_captcha(hass: HomeAssistant, region: str, m2: str) -> tuple[bytes, str]:
+    """Fetch a captcha image and its token."""
+    url = f"https://{REGIONS[region]['login']}{EP_QUC_REQUEST}"
+    session = async_get_clientsession(hass)
+    try:
+        resp = await session.post(
+            url,
+            data=_envelope(build_captcha_params(m2), gen_key_material()),
+            headers={"User-Agent": USER_AGENT},
+            timeout=REQUEST_TIMEOUT,
+        )
+        image = await resp.read()
+    except (ClientError, TimeoutError) as err:
+        raise BotslabApiError(-1, f"captcha transport: {err}") from err
+    token = unquote(resp.headers.get("sc", ""))
+    if not image or not token:
+        raise BotslabApiError(_ERR_CAPTCHA_REQUIRED, "captcha required but none was returned")
+    return image, token
+
+
+def _errno(payload: dict[str, Any]) -> int:
+    """Return a response's error number (-1 when missing or malformed)."""
+    try:
+        return int(payload.get("errno", -1))
+    except (TypeError, ValueError):
+        return -1
+
+
+async def async_login(
+    hass: HomeAssistant,
+    region: str,
+    email: str,
+    password: str,
+    m2: str,
+    captcha: tuple[str, str] | None = None,
+) -> dict[str, str]:
+    """Perform the full login and return {'qid','q','t'}. Raises on failure.
+
+    ``captcha`` is the (token, code) answer to an earlier BotslabCaptchaRequired; it must be
+    sent with the same ``m2`` as the attempt that raised it.
+    """
+    params = build_login_params(email, password, m2, captcha)
+    a117 = gen_key_material()
+    body = _envelope(params, a117)
     url = f"https://{REGIONS[region]['login']}{EP_QUC_REQUEST}"
     session = async_get_clientsession(hass)
     try:
@@ -118,19 +190,33 @@ async def async_login(
             url, data=body, headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT
         )
         outer = await resp.json(content_type=None)
-    except ClientError as err:
+    except (ClientError, TimeoutError, ValueError) as err:
         raise BotslabApiError(-1, f"login transport: {err}") from err
 
-    errno = int(outer.get("errno", -1))
-    if errno != 0 or not outer.get("ret"):
-        if errno in _ERR_BAD_PASSWORD:
-            raise BotslabAuthError(outer.get("errmsg", "invalid credentials"))
-        raise BotslabApiError(errno, str(outer.get("errmsg", "login failed")))
+    # The real result is inside the encrypted `ret`; the outer envelope can say errno 0 even
+    # when the login was refused.
+    payload = outer
+    if outer.get("ret"):
+        try:
+            payload = json.loads(decrypt_response(outer["ret"], a117).decode("utf-8"))
+        except (ValueError, IndexError) as err:
+            raise BotslabApiError(-1, "unreadable login response") from err
 
-    user = json.loads(decrypt_response(outer["ret"], a117).decode("utf-8")).get("user", {})
+    errno = _errno(payload)
+    message = str(payload.get("errmsg") or "login failed")
+    if errno in (_ERR_CAPTCHA_REQUIRED, _ERR_CAPTCHA_WRONG):
+        raise BotslabCaptchaRequired(*await _async_get_captcha(hass, region, m2))
+    if errno == _ERR_ACCOUNT_NOT_FOUND:
+        raise BotslabAccountNotFound(message)
+    if errno in _ERR_BAD_PASSWORD:
+        raise BotslabAuthError(message)
+    user = payload.get("user") or {}
+    if errno != 0 and not user:
+        raise BotslabApiError(errno, message)
+
     q, t, qid = user.get("q"), user.get("t"), user.get("qid")
     if not (q and t):
-        raise BotslabApiError(0, "login ok but no Q/T in response")
+        raise BotslabApiError(errno, f"no Q/T in response ({message})")
     return {"qid": str(qid or ""), "q": q, "t": t}
 
 

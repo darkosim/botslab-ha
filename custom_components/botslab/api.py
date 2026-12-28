@@ -54,6 +54,20 @@ class BotslabAuthError(BotslabError):
     """Q/T missing or expired (code 100003) — needs full re-login."""
 
 
+class BotslabCaptchaRequired(BotslabAuthError):
+    """The login server wants a graphic captcha solved before it accepts the login."""
+
+    def __init__(self, image: bytes, token: str) -> None:
+        """Keep the captcha image and its opaque token for the next attempt."""
+        super().__init__("captcha required")
+        self.image = image
+        self.token = token
+
+
+class BotslabAccountNotFound(BotslabAuthError):
+    """No such account on this regional login server."""
+
+
 class BotslabSessionError(BotslabError):
     """App session sid missing or expired (code 1015) — needs app_login()."""
 
