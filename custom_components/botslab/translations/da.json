@@ -16,11 +16,20 @@
         "data": {
           "password": "Adgangskode"
         }
+      },
+      "captcha": {
+        "title": "Bekræftelseskode",
+        "description": "Botslab beder om en bekræftelseskode. Skriv tegnene fra billedet.\n\n![Captcha]({captcha_image})",
+        "data": {
+          "captcha": "Kode"
+        }
       }
     },
     "error": {
       "invalid_auth": "Forkert e-mail eller adgangskode.",
-      "cannot_connect": "Kunne ikke oprette forbindelse til Botslab-skyen."
+      "cannot_connect": "Botslab afviste login: {error_detail}",
+      "invalid_captcha": "Koden blev ikke godkendt. Prøv det nye billede.",
+      "account_not_found": "Der blev ikke fundet en Botslab-konto med denne e-mail i nogen region."
     },
     "abort": {
       "already_configured": "Denne konto er allerede konfigureret.",

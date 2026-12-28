@@ -1,0 +1,39 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Botslab dörrklocka",
+        "description": "Logga in med ditt konto från Botslab-appen. Hittas inte kontot i den valda regionen provas de andra automatiskt.",
+        "data": {
+          "email": "E-post",
+          "password": "Lösenord",
+          "region": "Region"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Botslab dörrklocka",
+        "description": "Ange lösenordet för {email} igen.",
+        "data": {
+          "password": "Lösenord"
+        }
+      },
+      "captcha": {
+        "title": "Verifieringskod",
+        "description": "Botslab vill ha en verifieringskod. Skriv av tecknen i bilden.\n\n![Captcha]({captcha_image})",
+        "data": {
+          "captcha": "Kod"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Fel e-post eller lösenord.",
+      "invalid_captcha": "Koden godkändes inte. Försök med den nya bilden.",
+      "account_not_found": "Det finns inget Botslab-konto med den här e-postadressen i någon region.",
+      "cannot_connect": "Botslab nekade inloggningen: {error_detail}"
+    },
+    "abort": {
+      "already_configured": "Kontot är redan tillagt.",
+      "reauth_successful": "Inloggningen är förnyad."
+    }
+  }
+}
